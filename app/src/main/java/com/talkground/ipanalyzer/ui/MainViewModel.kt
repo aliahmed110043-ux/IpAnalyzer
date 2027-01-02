@@ -3,28 +3,18 @@ package com.talkground.ipanalyzer.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.talkground.ipanalyzer.data.DownloadRepository
-import com.talkground.ipanalyzer.data.DownloadStatus
-import com.talkground.ipanalyzer.data.LinkDetector
-import com.talkground.ipanalyzer.data.MediaInspector
-import com.talkground.ipanalyzer.data.MediaPreview
-import com.talkground.ipanalyzer.data.RemoteInfo
-import com.talkground.ipanalyzer.data.SavedDownload
-import com.talkground.ipanalyzer.data.UrlCheck
-import com.talkground.ipanalyzer.data.UrlValidator
-import com.talkground.ipanalyzer.data.cancelSafely
+import com.talkground.ipanalyzer.data.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 enum class Tab {
-    Home, About
+    Home, Downloads, About
 }
 
 data class UiState(
@@ -34,26 +24,58 @@ data class UiState(
     val error: String? = null,
     val checking: Boolean = false,
     val preview: MediaPreview? = null,
-    val fileName: String = "",
-    val status: DownloadStatus = DownloadStatus.Idle
+    val downloads: List<DownloadRecord> = emptyList(),
+    val notice: String? = null
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repository = DownloadRepository(application)
-    private val _state = MutableStateFlow(UiState())
+    private val _state = MutableStateFlow(UiState(downloads = repository.load()))
     val state = _state.asStateFlow()
 
-    private var current: SavedDownload? = null
-    private var tracking: Job? = null
     private var checking: Job? = null
+    private val retrying = mutableSetOf<Long>()
+    private val records get() = _state.value.downloads
 
     init {
         viewModelScope.launch {
             delay(1500)
             _state.update { it.copy(showSplash = false) }
         }
-        repository.saved()?.let(::track)
+        viewModelScope.launch {
+            while (true) {
+                records.filter { it.isActive }.forEach { refresh(it.id) }
+                delay(500)
+            }
+        }
+    }
+
+    private suspend fun refresh(id: Long) {
+        // A failed query is tried again on the next round; Android keeps downloading.
+        val result = withContext(Dispatchers.IO) {
+            runCatching {
+                val status = repository.query(id)
+                status to if (status == DownloadStatus.Completed) repository.size(id) else 0L
+            }.getOrNull()
+        } ?: return
+        val (status, size) = result
+        // It may have been cancelled while the query was running.
+        if (records.none { it.id == id && it.isActive }) return
+        var updated = records.applying(id, status)
+        if (status == DownloadStatus.Completed) {
+            updated = updated.map { if (it.id == id) it.copy(total = size, downloaded = size) else it }
+        }
+        // Deletes the partial file of a failed download.
+        if (status is DownloadStatus.Failed) runCatching { repository.remove(id) }
+        setRecords(updated)
+    }
+
+    private fun setRecords(updated: List<DownloadRecord>) {
+        val changed = updated.map { Triple(it.id, it.state, it.message) } !=
+            records.map { Triple(it.id, it.state, it.message) }
+        _state.update { it.copy(downloads = updated) }
+        if (changed) repository.save(updated)
     }
 
     fun onLinkChange(value: String) {
@@ -62,7 +84,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectTab(tab: Tab) {
-        _state.update { it.copy(tab = tab) }
+        _state.update { it.copy(tab = tab, notice = null) }
     }
 
     fun onPermissionDenied() {
@@ -78,17 +100,68 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun download() {
-        if (_state.value.status.isActive) return
-        checkLink { url, info ->
+    fun download() = checkLink { url, info ->
+        if (records.hasActive(url)) {
+            showError("This link is already in the queue.")
+        } else {
             // The type of an error page must not decide the file extension.
             val contentType = info?.takeIf { it.code in 200..299 }?.contentType
-            runCatching { repository.start(url, contentType) }
-                .onSuccess(::track)
+            runCatching { repository.start(url, contentType, null) }
+                .onSuccess {
+                    setRecords(records.adding(it))
+                    _state.update { s -> s.copy(link = "", preview = null, tab = Tab.Downloads, notice = null) }
+                }
                 .onFailure {
-                    showError("Couldn't start the download. Check that Android's download service is enabled.")
+                    showError("Couldn't start the download. Check storage access and Android's download service.")
                 }
         }
+    }
+
+    fun retry(id: Long) {
+        val record = records.find { it.id == id && it.canRetry } ?: return
+        if (!retrying.add(id)) return
+        viewModelScope.launch {
+            val info = withContext(Dispatchers.IO) { MediaInspector.inspect(record.url) }
+            retrying.remove(id)
+            // The entry may have been removed while the server was being asked.
+            if (records.none { it.id == id }) return@launch
+            val problem = LinkDetector.detect(record.url).blockedMessage
+                ?: info?.let(MediaInspector::rejection)
+            when {
+                problem != null -> showNotice(problem)
+                records.hasActive(record.url) -> showNotice("This link is already in the queue.")
+                else -> runCatching { repository.start(record.url, null, record.fileName) }
+                    .onSuccess { setRecords(records.adding(it, replacing = id)) }
+                    .onFailure { showNotice("Couldn't retry. Check storage access and try again.") }
+            }
+        }
+    }
+
+    fun cancel(id: Long) {
+        if (records.none { it.id == id && it.isActive }) return
+        // The screen may be out of date, so the status is read again before removing.
+        runCatching {
+            cancelSafely(query = { repository.query(id) }, remove = { repository.remove(id) })
+        }.onSuccess { status ->
+            if (status.isActive) {
+                showNotice("The download is finishing and can't be cancelled.")
+            } else {
+                // Completed and failed results are picked up by the next refresh.
+                if (status == DownloadStatus.Cancelled) setRecords(records.applying(id, status))
+            }
+        }.onFailure {
+            showNotice("Couldn't cancel the download.")
+        }
+    }
+
+    fun removeEntry(id: Long) = setRecords(records.removing(id))
+
+    fun clearHistory() = setRecords(records.clearingHistory())
+
+    fun file(id: Long) = repository.file(id)
+
+    fun showNotice(message: String) {
+        _state.update { it.copy(notice = message) }
     }
 
     /** Validates the link and asks the server about it before running [action]. */
@@ -111,59 +184,5 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun showError(message: String) {
         _state.update { it.copy(error = message) }
-    }
-
-    fun cancel() {
-        val download = current ?: return
-        // The screen may be out of date, so the status is read again before removing.
-        runCatching {
-            cancelSafely(
-                query = { repository.query(download.id) },
-                remove = { repository.remove(download.id) }
-            )
-        }.onSuccess { status ->
-            _state.update { it.copy(status = status) }
-            if (status.isActive) {
-                showError("The download is finishing and can't be cancelled.")
-            } else {
-                tracking?.cancel()
-                if (status == DownloadStatus.Cancelled) current = null
-                else finish(download.id, status)
-            }
-        }.onFailure {
-            showError("Couldn't cancel the download.")
-        }
-    }
-
-    private fun track(download: SavedDownload) {
-        tracking?.cancel()
-        current = download
-        _state.update {
-            it.copy(fileName = download.fileName, status = DownloadStatus.Queued, error = null)
-        }
-        tracking = viewModelScope.launch {
-            while (isActive) {
-                // A failed query is retried; the download itself keeps running.
-                val status = withContext(Dispatchers.IO) {
-                    runCatching { repository.query(download.id) }.getOrNull()
-                }
-                if (status != null) {
-                    _state.update { it.copy(status = status) }
-                    if (!status.isActive) {
-                        finish(download.id, status)
-                        break
-                    }
-                }
-                delay(500)
-            }
-        }
-    }
-
-    private fun finish(id: Long, status: DownloadStatus) {
-        // Failed downloads (including web pages) are deleted; completed files are kept.
-        runCatching {
-            if (status is DownloadStatus.Failed) repository.remove(id) else repository.forget()
-        }
-        current = null
     }
 }
