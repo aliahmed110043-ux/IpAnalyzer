@@ -10,6 +10,11 @@ enum class PreviewKind { IMAGE, VIDEO }
 data class MediaPreview(val url: String, val kind: PreviewKind)
 
 object MediaInspector {
+    private val streamTypes = setOf(
+        "application/vnd.apple.mpegurl", "application/x-mpegurl",
+        "audio/mpegurl", "audio/x-mpegurl", "application/dash+xml"
+    )
+
     /** Asks the server for headers only. Returns null if the server can't be asked. */
     fun inspect(url: String): RemoteInfo? = runCatching {
         val connection = URL(url).openConnection() as HttpURLConnection
@@ -30,6 +35,7 @@ object MediaInspector {
         }
         LinkDetector.detect(info.finalUrl).blockedMessage?.let { return it }
         val type = mime(info.contentType)
+        if (info.code in 200..299 && type in streamTypes) return LinkDetector.STREAM_MESSAGE
         if (info.code in 200..299 && (type == "text/html" || type == "application/xhtml+xml")) {
             return "This link is a web page, not a media file."
         }

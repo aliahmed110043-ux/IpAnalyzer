@@ -23,8 +23,17 @@ object LinkDetector {
             on(youtube) -> blocked("YouTube", youtubeType(host, parts))
             on(instagram) -> blocked("Instagram", instagramType(host, parts))
             on(facebook) -> blocked("Facebook", facebookType(host, parts))
-            else -> LinkInfo("Direct link", fileType(parts.lastOrNull().orEmpty()))
+            else -> direct(parts.lastOrNull().orEmpty())
         }
+    }
+
+    const val STREAM_MESSAGE =
+        "This is a streaming playlist (HLS or DASH), not a video file. SnapLoad can't save streams yet."
+
+    private fun direct(name: String) = when (name.substringAfterLast('.', "").lowercase()) {
+        "m3u8" -> LinkInfo("Direct link", "HLS stream", STREAM_MESSAGE)
+        "mpd" -> LinkInfo("Direct link", "DASH stream", STREAM_MESSAGE)
+        else -> LinkInfo("Direct link", fileType(name))
     }
 
     private fun blocked(platform: String, type: String) = LinkInfo(
@@ -77,7 +86,7 @@ object LinkDetector {
 
     private fun fileType(name: String) = when (name.substringAfterLast('.', "").lowercase()) {
         "jpg", "jpeg", "png", "gif", "webp" -> "Image"
-        "mp4", "webm", "mkv", "3gp", "mov" -> "Video"
+        "mp4", "m4v", "webm", "mkv", "3gp", "mov" -> "Video"
         "mp3", "m4a", "wav", "ogg", "flac" -> "Audio"
         else -> "File"
     }

@@ -33,6 +33,7 @@ private val extensions = mapOf(
     "image/svg+xml" to "svg",
     "video/mp4" to "mp4",
     "video/webm" to "webm",
+    "video/x-m4v" to "m4v",
     "video/quicktime" to "mov",
     "video/x-matroska" to "mkv",
     "video/3gpp" to "3gp",
