@@ -1,4 +1,3 @@
-
 package com.talkground.ipanalyzer.ui
 
 import androidx.activity.compose.BackHandler
@@ -60,8 +59,10 @@ fun IpAnalyzerApp(vm: MainViewModel = viewModel()) {
         when (state.tab) {
             Tab.Home -> HomeScreen(
                 state = state,
-                onUsernameChange = {},
-                onAnalyze = {},
+                onLinkChange = vm::onLinkChange,
+                onDownload = vm::download,
+                onCancel = vm::cancel,
+                onPermissionDenied = vm::onPermissionDenied,
                 modifier = modifier
             )
 
