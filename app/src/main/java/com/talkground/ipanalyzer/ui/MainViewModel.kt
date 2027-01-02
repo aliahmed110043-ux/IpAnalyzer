@@ -12,6 +12,7 @@ import com.talkground.ipanalyzer.data.RemoteInfo
 import com.talkground.ipanalyzer.data.SavedDownload
 import com.talkground.ipanalyzer.data.UrlCheck
 import com.talkground.ipanalyzer.data.UrlValidator
+import com.talkground.ipanalyzer.data.cancelSafely
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -79,8 +80,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun download() {
         if (_state.value.status.isActive) return
-        checkLink { url, _ ->
-            runCatching { repository.start(url) }
+        checkLink { url, info ->
+            // The type of an error page must not decide the file extension.
+            val contentType = info?.takeIf { it.code in 200..299 }?.contentType
+            runCatching { repository.start(url, contentType) }
                 .onSuccess(::track)
                 .onFailure {
                     showError("Couldn't start the download. Check that Android's download service is enabled.")
@@ -112,16 +115,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun cancel() {
         val download = current ?: return
-        tracking?.cancel()
-        runCatching { repository.remove(download.id) }
-            .onSuccess {
-                current = null
-                _state.update { it.copy(status = DownloadStatus.Cancelled) }
+        // The screen may be out of date, so the status is read again before removing.
+        runCatching {
+            cancelSafely(
+                query = { repository.query(download.id) },
+                remove = { repository.remove(download.id) }
+            )
+        }.onSuccess { status ->
+            _state.update { it.copy(status = status) }
+            if (status.isActive) {
+                showError("The download is finishing and can't be cancelled.")
+            } else {
+                tracking?.cancel()
+                if (status == DownloadStatus.Cancelled) current = null
+                else finish(download.id, status)
             }
-            .onFailure {
-                track(download)
-                showError("Couldn't cancel the download.")
-            }
+        }.onFailure {
+            showError("Couldn't cancel the download.")
+        }
     }
 
     private fun track(download: SavedDownload) {

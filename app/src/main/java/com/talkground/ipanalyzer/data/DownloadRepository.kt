@@ -17,8 +17,9 @@ class DownloadRepository(context: Context) {
         return if (id == -1L) null else SavedDownload(id, prefs.getString("name", null).orEmpty())
     }
 
-    fun start(url: String): SavedDownload {
-        val fileName = URLUtil.guessFileName(url, null, null).ifBlank { "downloaded_media" }
+    fun start(url: String, contentType: String?): SavedDownload {
+        val guessed = URLUtil.guessFileName(url, null, null).ifBlank { "downloaded_media" }
+        val fileName = correctedFileName(url, guessed, contentType)
         val request = DownloadManager.Request(Uri.parse(url))
             .setTitle(fileName)
             .setDescription("Downloading media")
