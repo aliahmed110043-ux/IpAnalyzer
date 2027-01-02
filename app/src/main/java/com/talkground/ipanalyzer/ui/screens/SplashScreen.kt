@@ -14,7 +14,7 @@ fun SplashScreen() {
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Text("IpAnalyzer", style = MaterialTheme.typography.displaySmall,
+            Text("SnapLoad", style = MaterialTheme.typography.displaySmall,
                 color = MaterialTheme.colorScheme.primary)
             Spacer(Modifier.height(24.dp))
             LinearProgressIndicator(Modifier.width(120.dp))

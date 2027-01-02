@@ -60,6 +60,7 @@ fun IpAnalyzerApp(vm: MainViewModel = viewModel()) {
             Tab.Home -> HomeScreen(
                 state = state,
                 onLinkChange = vm::onLinkChange,
+                onPreview = vm::preview,
                 onDownload = vm::download,
                 onCancel = vm::cancel,
                 onPermissionDenied = vm::onPermissionDenied,

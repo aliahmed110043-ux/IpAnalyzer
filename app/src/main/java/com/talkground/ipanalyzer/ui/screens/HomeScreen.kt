@@ -19,6 +19,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.talkground.ipanalyzer.data.DownloadStatus
+import com.talkground.ipanalyzer.data.LinkDetector
+import com.talkground.ipanalyzer.data.UrlCheck
+import com.talkground.ipanalyzer.data.UrlValidator
 import com.talkground.ipanalyzer.data.progressFraction
 import com.talkground.ipanalyzer.ui.UiState
 
@@ -26,6 +29,7 @@ import com.talkground.ipanalyzer.ui.UiState
 fun HomeScreen(
     state: UiState,
     onLinkChange: (String) -> Unit,
+    onPreview: () -> Unit,
     onDownload: () -> Unit,
     onCancel: () -> Unit,
     onPermissionDenied: () -> Unit,
@@ -33,6 +37,9 @@ fun HomeScreen(
 ) {
     val context = LocalContext.current
     val active = state.status.isActive
+    val link = (UrlValidator.check(state.link) as? UrlCheck.Valid)
+        ?.let { LinkDetector.detect(it.url) }
+    val blocked = link?.blockedMessage != null
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted -> if (granted) onDownload() else onPermissionDenied() }
@@ -57,7 +64,7 @@ fun HomeScreen(
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         Spacer(Modifier.height(16.dp))
-        Text("IpAnalyzer", style = MaterialTheme.typography.headlineLarge)
+        Text("SnapLoad", style = MaterialTheme.typography.headlineLarge)
         Text(
             "Video & Media Downloader",
             style = MaterialTheme.typography.titleMedium,
@@ -93,20 +100,44 @@ fun HomeScreen(
             ) { Text("Clear") }
         }
 
+        if (link != null) {
+            Text(
+                "Detected: ${link.platform} · ${link.type}",
+                color = MaterialTheme.colorScheme.primary
+            )
+            link.blockedMessage?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        }
+
+        OutlinedButton(
+            onClick = onPreview,
+            enabled = !active && !blocked && !state.checking && state.link.isNotBlank(),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("Preview")
+        }
+
         Button(
             onClick = { startDownload() },
-            enabled = !active,
+            enabled = !active && !blocked && !state.checking,
             modifier = Modifier.fillMaxWidth().height(56.dp)
         ) {
-            Text(if (active) "Downloading…" else "Download")
+            Text(
+                when {
+                    state.checking -> "Checking link…"
+                    active -> "Downloading…"
+                    else -> "Download"
+                }
+            )
         }
+
+        state.preview?.let { PreviewCard(it) }
 
         if (state.status != DownloadStatus.Idle) {
             DownloadCard(state.fileName, state.status, onCancel)
         }
 
         Text(
-            "Only download content you own or have permission to save. Social media share links and private or DRM-protected content aren’t supported.",
+            "Only download content you own or have permission to save. YouTube, Instagram, Facebook and private or DRM-protected content aren’t supported.",
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.bodySmall
         )

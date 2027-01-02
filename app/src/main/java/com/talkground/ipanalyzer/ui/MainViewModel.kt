@@ -5,6 +5,10 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.talkground.ipanalyzer.data.DownloadRepository
 import com.talkground.ipanalyzer.data.DownloadStatus
+import com.talkground.ipanalyzer.data.LinkDetector
+import com.talkground.ipanalyzer.data.MediaInspector
+import com.talkground.ipanalyzer.data.MediaPreview
+import com.talkground.ipanalyzer.data.RemoteInfo
 import com.talkground.ipanalyzer.data.SavedDownload
 import com.talkground.ipanalyzer.data.UrlCheck
 import com.talkground.ipanalyzer.data.UrlValidator
@@ -27,6 +31,8 @@ data class UiState(
     val tab: Tab = Tab.Home,
     val link: String = "",
     val error: String? = null,
+    val checking: Boolean = false,
+    val preview: MediaPreview? = null,
     val fileName: String = "",
     val status: DownloadStatus = DownloadStatus.Idle
 )
@@ -39,6 +45,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private var current: SavedDownload? = null
     private var tracking: Job? = null
+    private var checking: Job? = null
 
     init {
         viewModelScope.launch {
@@ -49,7 +56,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onLinkChange(value: String) {
-        _state.update { it.copy(link = value, error = null) }
+        checking?.cancel()
+        _state.update { it.copy(link = value, error = null, checking = false, preview = null) }
     }
 
     fun selectTab(tab: Tab) {
@@ -57,21 +65,49 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onPermissionDenied() {
-        _state.update { it.copy(error = "Allow storage access to save files to Downloads.") }
+        showError("Allow storage access to save files to Downloads.")
+    }
+
+    fun preview() = checkLink { url, info ->
+        val kind = MediaInspector.previewKind(info?.finalUrl ?: url, info?.contentType)
+        if (kind == null) {
+            showError("No preview for this file type. You can still try downloading it.")
+        } else {
+            _state.update { it.copy(preview = MediaPreview(url, kind)) }
+        }
     }
 
     fun download() {
         if (_state.value.status.isActive) return
-        when (val check = UrlValidator.check(_state.value.link)) {
-            is UrlCheck.Invalid -> _state.update { it.copy(error = check.message) }
-            is UrlCheck.Valid -> runCatching { repository.start(check.url) }
+        checkLink { url, _ ->
+            runCatching { repository.start(url) }
                 .onSuccess(::track)
                 .onFailure {
-                    _state.update {
-                        it.copy(error = "Couldn't start the download. Check the link and that Android's download service is enabled.")
-                    }
+                    showError("Couldn't start the download. Check that Android's download service is enabled.")
                 }
         }
+    }
+
+    /** Validates the link and asks the server about it before running [action]. */
+    private fun checkLink(action: (String, RemoteInfo?) -> Unit) {
+        if (_state.value.checking) return
+        val url = when (val check = UrlValidator.check(_state.value.link)) {
+            is UrlCheck.Invalid -> return showError(check.message)
+            is UrlCheck.Valid -> check.url
+        }
+        LinkDetector.detect(url).blockedMessage?.let { return showError(it) }
+
+        _state.update { it.copy(checking = true, error = null) }
+        checking = viewModelScope.launch {
+            val info = withContext(Dispatchers.IO) { MediaInspector.inspect(url) }
+            _state.update { it.copy(checking = false) }
+            val rejection = info?.let(MediaInspector::rejection)
+            if (rejection != null) showError(rejection) else action(url, info)
+        }
+    }
+
+    private fun showError(message: String) {
+        _state.update { it.copy(error = message) }
     }
 
     fun cancel() {
@@ -84,7 +120,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             .onFailure {
                 track(download)
-                _state.update { it.copy(error = "Couldn't cancel the download.") }
+                showError("Couldn't cancel the download.")
             }
     }
 

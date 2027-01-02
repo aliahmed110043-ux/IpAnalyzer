@@ -17,10 +17,10 @@ fun AboutScreen(modifier: Modifier = Modifier) {
             .padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        Text("About IpAnalyzer", style = MaterialTheme.typography.headlineMedium)
+        Text("About SnapLoad", style = MaterialTheme.typography.headlineMedium)
         Text("A simple video and media downloader.", color = MaterialTheme.colorScheme.primary)
-        Section("Supported", "Direct HTTPS media file links. Files are saved in your Downloads folder.")
-        Section("Not supported", "Social media share links, private content and DRM-protected media.")
+        Section("Supported", "Direct HTTPS media file links, with image and video preview. Files are saved in your Downloads folder.")
+        Section("Not supported", "YouTube, Instagram and Facebook links, private content and DRM-protected media.")
         Section("Fair use", "Only download content you own or have permission to save.")
         Text("Version 1.0", color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
